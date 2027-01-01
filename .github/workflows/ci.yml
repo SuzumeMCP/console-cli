@@ -1,0 +1,74 @@
+name: ci
+
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+    branches: [main, dev]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: gofmt, go mod tidy, vet, test -race
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27'
+      - name: gofmt
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "::error::gofmt reported unformatted files:"
+            echo "$unformatted"
+            exit 1
+          fi
+      - name: go mod tidy (must produce no diff)
+        run: go mod tidy -diff
+      - name: go vet
+        run: go vet ./...
+      - name: go vet (windows cross-compile)
+        run: GOOS=windows go vet ./...
+      - name: zero external dependencies (standard library only)
+        run: |
+          set -euo pipefail
+          mods="$(go list -m all)"
+          if [ "$mods" != "github.com/SuzumeMCP/console-cli" ]; then
+            echo "::error::external Go module dependencies detected:"
+            echo "$mods"
+            exit 1
+          fi
+          echo "module graph: standard library only"
+      - name: go test -race
+        run: go test -race ./...
+
+  build:
+    name: build (${{ matrix.goos }}/${{ matrix.goarch }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - goos: linux
+            goarch: amd64
+          - goos: linux
+            goarch: arm64
+          - goos: darwin
+            goarch: arm64
+          - goos: windows
+            goarch: amd64
+    env:
+      CGO_ENABLED: '0'
+      GOOS: ${{ matrix.goos }}
+      GOARCH: ${{ matrix.goarch }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27'
+      - name: go build
+        run: go build ./...
