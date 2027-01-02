@@ -305,6 +305,16 @@ func (e *ServerError) Is(target error) bool {
 	return strings.EqualFold(e.Code, "EPERM")
 }
 
+// ParseServerError decodes a non-2xx SuzumeMCP error response body into a
+// ServerError while keeping the exact bytes in Raw. It is shared by the
+// console socket client and by HTTP callers such as `suzumectl meta`, whose
+// GET /api/v0/meta errors use the same catalog shape. Non-JSON bodies (for
+// example a plain-text proxy error) still produce a ServerError with
+// StatusCode and Raw set.
+func ParseServerError(status int, body []byte) *ServerError {
+	return parseServerError(status, body)
+}
+
 // parseServerError decodes a non-2xx body while keeping the exact bytes in
 // Raw. Non-JSON bodies (for example a plain-text proxy error) still produce a
 // ServerError with StatusCode and Raw set.

@@ -5,6 +5,9 @@
 //
 // PR-2 adds the local console.sock management commands: admin recover,
 // oauth code approve|deny and oauth dcr pending|approve|deny.
+//
+// PR-3 adds `suzumectl meta` (GET /api/v0/meta over HTTPS with a fail-closed
+// URL guard) and routes every server error through internal/errfmt.
 package main
 
 import (
@@ -79,7 +82,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 	}
 	opts, positional, err := parseArgs(args, getenv)
 	if err != nil {
-		writeError(stderr, err)
+		writeErrorTo(stderr, err, false)
 		fmt.Fprintln(stderr, "Run 'suzumectl help' for usage.")
 		return exitcode.Usage
 	}
@@ -123,17 +126,20 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 		cmdErr = env.runAdmin(rest)
 	case "oauth":
 		cmdErr = env.runOAuth(rest)
+	case "meta":
+		cmdErr = env.runMeta(rest)
 	default:
 		fmt.Fprintf(stderr, "suzumectl: unknown command %q\n", cmd)
 		fmt.Fprintln(stderr, "Run 'suzumectl help' for usage.")
 		return exitcode.Usage
 	}
 	if cmdErr != nil {
-		writeError(stderr, cmdErr)
-		if exitCodeOfError(cmdErr) == exitcode.Usage {
+		code := exitCodeOfError(cmdErr)
+		writeErrorTo(stderr, cmdErr, opts.json)
+		if code == exitcode.Usage && !opts.json {
 			fmt.Fprintln(stderr, "Run 'suzumectl help' for usage.")
 		}
-		return exitCodeOfError(cmdErr)
+		return code
 	}
 	return exitcode.OK
 }
@@ -300,16 +306,21 @@ Commands:
         Approve a pending DCR client
   oauth dcr deny <client_id> [--yes] [--reason <text>]
         Deny and delete a pending DCR client
+  meta [--server <url>] [--json]
+        Fetch GET <server>/api/v0/meta and print server version,
+        api_version, profiles, features and limits. --server or
+        SUZUMECTL_SERVER is required; https:// is required except for
+        loopback hosts (127.0.0.1, ::1, localhost) which may use http://.
   version   Print version, commit, Go version and OS/arch (with --json for JSON)
   help      Print this help and the exit code contract
 
 Global flags (accepted before or after the subcommand):
   --socket PATH   Local Console Unix socket path
                   (default ` + ipc.DefaultSocketPath + `; env SUZUMECTL_SOCKET)
-  --server URL    Server base URL for remote Console operations
-                  (env SUZUMECTL_SERVER)
+  --server URL    Server base URL (required by 'meta'; env SUZUMECTL_SERVER)
   --config PATH   Configuration file path (env SUZUMECTL_CONFIG)
-  --json          Emit machine-readable JSON
+  --json          Emit machine-readable JSON; with --json errors are written
+                  to stderr as {"error":{code,http_status,retryable,detail,hint}}
   --yes           Skip the interactive confirmation of a management action
   --principal ID  Administrator principal for 'admin recover' (required) and
                   optional attribution for 'oauth code approve|deny'
