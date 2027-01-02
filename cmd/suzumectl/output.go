@@ -94,10 +94,10 @@ func writeSanitizedJSON(w io.Writer, body []byte) error {
 		}
 		out = bytes.TrimRight(buf.Bytes(), "\n")
 	}
-	line := make([]byte, 0, len(out)+1)
-	line = append(line, out...)
-	line = append(line, '\n')
-	if _, err := w.Write(line); err != nil {
+	if _, err := w.Write(out); err != nil {
+		return fmt.Errorf("write JSON output: %w", err)
+	}
+	if _, err := w.Write([]byte{'\n'}); err != nil {
 		return fmt.Errorf("write JSON output: %w", err)
 	}
 	return nil
