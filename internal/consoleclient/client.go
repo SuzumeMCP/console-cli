@@ -234,9 +234,25 @@ func (c *Client) endpoint(path string, query url.Values) (*url.URL, error) {
 	if path == "" || !strings.HasPrefix(path, "/") {
 		return nil, stderrors.New("console path must start with '/'")
 	}
+	if strings.ContainsAny(path, "\r\n\x00") {
+		return nil, stderrors.New("console path contains forbidden control characters")
+	}
+	// path carries already escaped resource segments (url.PathEscape in
+	// SegmentPath). Rebuilding RawPath from the escaped form keeps a %2F or
+	// %25 segment intact on the wire and in the RFC 9421 @path component
+	// instead of double-escaping it.
+	escaped := strings.TrimRight(c.base.EscapedPath(), "/") + path
+	decoded, uerr := url.PathUnescape(escaped)
+	if uerr != nil {
+		return nil, stderrors.New("console path contains invalid percent-encoding")
+	}
 	u := *c.base
-	u.Path = strings.TrimRight(c.base.Path, "/") + path
-	u.RawPath = ""
+	u.Path = decoded
+	if escaped != decoded {
+		u.RawPath = escaped
+	} else {
+		u.RawPath = ""
+	}
 	u.RawQuery = ""
 	u.ForceQuery = false
 	u.Fragment = ""

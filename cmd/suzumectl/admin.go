@@ -102,6 +102,16 @@ func (e *commandEnv) adminRecover(args []string) error {
 type allowedFlags struct {
 	yes, principal, reason, ack          bool
 	alg, label, keyDir, key, existingKey bool
+
+	// PR-5 ssh wrapper flags.
+	port, identity, remoteBin bool
+
+	// PR-5 Console API filter / body flags.
+	code, limit, since, until, beforeID   bool
+	action, actorID, actorType            bool
+	targetType, targetID, outcome         bool
+	requestID, state, nodeID, principalID bool
+	status, source, jobID, groupID, all   bool
 }
 
 // checkFlags refuses action flags that do not apply to cmd.
@@ -132,6 +142,75 @@ func (e *commandEnv) checkFlags(cmd string, a allowedFlags) error {
 	}
 	if e.opts.existingKey != "" && !a.existingKey {
 		return usagef("--auth-key is not valid for %s", cmd)
+	}
+	if e.opts.port != "" && !a.port {
+		return usagef("--port is not valid for %s", cmd)
+	}
+	if e.opts.identity != "" && !a.identity {
+		return usagef("--identity is not valid for %s", cmd)
+	}
+	if e.opts.remoteBin != "" && !a.remoteBin {
+		return usagef("--remote-bin is not valid for %s", cmd)
+	}
+	if e.opts.code != "" && !a.code {
+		return usagef("--code is not valid for %s", cmd)
+	}
+	if e.opts.limit != "" && !a.limit {
+		return usagef("--limit is not valid for %s", cmd)
+	}
+	if e.opts.since != "" && !a.since {
+		return usagef("--since is not valid for %s", cmd)
+	}
+	if e.opts.until != "" && !a.until {
+		return usagef("--until is not valid for %s", cmd)
+	}
+	if e.opts.beforeID != "" && !a.beforeID {
+		return usagef("--before-id is not valid for %s", cmd)
+	}
+	if e.opts.action != "" && !a.action {
+		return usagef("--action is not valid for %s", cmd)
+	}
+	if e.opts.actorID != "" && !a.actorID {
+		return usagef("--actor-id is not valid for %s", cmd)
+	}
+	if e.opts.actorType != "" && !a.actorType {
+		return usagef("--actor-type is not valid for %s", cmd)
+	}
+	if e.opts.targetType != "" && !a.targetType {
+		return usagef("--target-type is not valid for %s", cmd)
+	}
+	if e.opts.targetID != "" && !a.targetID {
+		return usagef("--target-id is not valid for %s", cmd)
+	}
+	if e.opts.outcome != "" && !a.outcome {
+		return usagef("--outcome is not valid for %s", cmd)
+	}
+	if e.opts.requestID != "" && !a.requestID {
+		return usagef("--request-id is not valid for %s", cmd)
+	}
+	if e.opts.state != "" && !a.state {
+		return usagef("--state is not valid for %s", cmd)
+	}
+	if e.opts.nodeID != "" && !a.nodeID {
+		return usagef("--node-id is not valid for %s", cmd)
+	}
+	if e.opts.principalID != "" && !a.principalID {
+		return usagef("--principal-id is not valid for %s", cmd)
+	}
+	if e.opts.status != "" && !a.status {
+		return usagef("--status is not valid for %s", cmd)
+	}
+	if e.opts.source != "" && !a.source {
+		return usagef("--source is not valid for %s", cmd)
+	}
+	if e.opts.jobID != "" && !a.jobID {
+		return usagef("--job-id is not valid for %s", cmd)
+	}
+	if e.opts.groupID != "" && !a.groupID {
+		return usagef("--group-id is not valid for %s", cmd)
+	}
+	if e.opts.all && !a.all {
+		return usagef("--all is not valid for %s", cmd)
 	}
 	return nil
 }

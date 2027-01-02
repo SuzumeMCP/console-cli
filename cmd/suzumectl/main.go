@@ -12,6 +12,10 @@
 // PR-4 adds local device key management (`key generate|list|show|delete|register`)
 // and per-request RFC 9421 / DPoP signed Console commands (`auth status`,
 // `credentials list`).
+//
+// PR-5 adds the signed Console API operations (overview, nodes, pairing,
+// approvals, jobs, activity, audit, logs, credentials revoke|delete) and the
+// `ssh` remote management wrapper.
 package main
 
 import (
@@ -62,6 +66,33 @@ type globalOptions struct {
 	keyDir      string
 	key         string
 	existingKey string
+
+	// PR-5 ssh wrapper flags.
+	port      string
+	identity  string
+	remoteBin string
+
+	// PR-5 Console API filter / body flags.
+	code        string
+	limit       string
+	since       string
+	until       string
+	beforeID    string
+	action      string
+	actorID     string
+	actorType   string
+	targetType  string
+	targetID    string
+	outcome     string
+	requestID   string
+	state       string
+	nodeID      string
+	principalID string
+	status      string
+	source      string
+	jobID       string
+	groupID     string
+	all         bool
 }
 
 // usageError is an invalid invocation that maps to exitcode.Usage.
@@ -157,6 +188,24 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 		cmdErr = env.runAuth(rest)
 	case "credentials":
 		cmdErr = env.runCredentials(rest)
+	case "overview":
+		cmdErr = env.runOverview(rest)
+	case "nodes":
+		cmdErr = env.runNodes(rest)
+	case "pairing":
+		cmdErr = env.runPairing(rest)
+	case "approvals":
+		cmdErr = env.runApprovals(rest)
+	case "jobs":
+		cmdErr = env.runJobs(rest)
+	case "activity":
+		cmdErr = env.runActivity(rest)
+	case "audit":
+		cmdErr = env.runAudit(rest)
+	case "logs":
+		cmdErr = env.runLogs(rest)
+	case "ssh":
+		cmdErr = env.runSSH(rest)
 	default:
 		writeUsageError(usagef("unknown command %q", cmd))
 		return exitcode.Usage
@@ -230,7 +279,7 @@ func parseArgs(args []string, getenv func(string) string) (*globalOptions, []str
 				return nil, nil, usagef("flag %q does not take a value", a)
 			}
 			opts.help = true
-		case "json", "yes", "acknowledge-redirect-host":
+		case "json", "yes", "acknowledge-redirect-host", "all":
 			b := true
 			if hasVal {
 				parsed, err := strconv.ParseBool(val)
@@ -246,8 +295,13 @@ func parseArgs(args []string, getenv func(string) string) (*globalOptions, []str
 				opts.yes = b
 			case "acknowledge-redirect-host":
 				opts.acknowledgeRedirectHost = b
+			case "all":
+				opts.all = b
 			}
-		case "socket", "server", "config", "principal", "reason", "alg", "label", "key-dir", "key", "auth-key":
+		case "socket", "server", "config", "principal", "reason", "alg", "label", "key-dir", "key", "auth-key",
+			"port", "identity", "remote-bin", "code", "limit", "since", "until", "before-id",
+			"action", "actor-id", "actor-type", "target-type", "target-id", "outcome", "request-id",
+			"state", "node-id", "principal-id", "status", "source", "job-id", "group-id":
 			if !hasVal {
 				if i+1 >= len(args) {
 					return nil, nil, usagef("flag --%s requires a value", name)
@@ -276,6 +330,50 @@ func parseArgs(args []string, getenv func(string) string) (*globalOptions, []str
 				opts.key = val
 			case "auth-key":
 				opts.existingKey = val
+			case "port":
+				opts.port = val
+			case "identity":
+				opts.identity = val
+			case "remote-bin":
+				opts.remoteBin = val
+			case "code":
+				opts.code = val
+			case "limit":
+				opts.limit = val
+			case "since":
+				opts.since = val
+			case "until":
+				opts.until = val
+			case "before-id":
+				opts.beforeID = val
+			case "action":
+				opts.action = val
+			case "actor-id":
+				opts.actorID = val
+			case "actor-type":
+				opts.actorType = val
+			case "target-type":
+				opts.targetType = val
+			case "target-id":
+				opts.targetID = val
+			case "outcome":
+				opts.outcome = val
+			case "request-id":
+				opts.requestID = val
+			case "state":
+				opts.state = val
+			case "node-id":
+				opts.nodeID = val
+			case "principal-id":
+				opts.principalID = val
+			case "status":
+				opts.status = val
+			case "source":
+				opts.source = val
+			case "job-id":
+				opts.jobID = val
+			case "group-id":
+				opts.groupID = val
 			}
 		default:
 			return nil, nil, usagef("unknown flag %q", a)
@@ -369,20 +467,78 @@ Commands:
         Sign GET /console/v0/auth/me per request and report auth_method/key_id
   credentials list --server <url> --key <name-or-key-id>
         List the authenticated administrator's Console credentials
+  credentials revoke <id> --server <url> --key <name> [--yes]
+        Disable a Console credential (POST /console/v0/auth/credentials/{id}/disable)
+        after a non-echoed TOTP reauth (action_scope admin.credential.manage,
+        target_id <id>) and confirmation; non-interactive runs without --yes
+        fail closed before any request is sent.
+  credentials delete <id> --server <url> --key <name> [--yes]
+        Delete a Console credential (DELETE /console/v0/auth/credentials/{id})
+        with the same single-use reauth and confirmation rules.
+  overview --server <url> --key <name-or-key-id>
+        Signed GET /console/v0/overview (overall summary)
+  nodes list [--all] [--group-id <id>] --server <url> --key <name>
+        Signed GET /console/v0/nodes
+  nodes get <node-id> --server <url> --key <name>
+        Signed GET /console/v0/nodes/{id}
+  pairing list [--status <status>] --server <url> --key <name>
+        Signed GET /console/v0/nodes/pairings
+  pairing approve <id> --code <code> --server <url> --key <name>
+        Signed POST /console/v0/nodes/pairings/{id}/decision
+        ({"decision":"approve","code":...}; 8-character Crockford Base32 code)
+  pairing deny <id> --server <url> --key <name>
+        Signed POST /console/v0/nodes/pairings/{id}/decision
+        ({"decision":"deny"})
+  approvals list [--status <status>] --server <url> --key <name>
+        Signed GET /console/v0/approvals
+  approvals get <id> --server <url> --key <name>
+        Signed GET /console/v0/approvals/{id}
+  approvals approve <id> [--reason <text>] --server <url> --key <name>
+        Signed POST /console/v0/approvals/{id}/decision
+        ({"decision":"approve","reason":...})
+  approvals deny <id> [--reason <text>] --server <url> --key <name>
+        Signed POST /console/v0/approvals/{id}/decision
+        ({"decision":"deny","reason":...})
+  jobs list [--limit <n>] [--state <s>] [--node-id <id>] [--principal-id <id>] --server <url> --key <name>
+        Signed GET /console/v0/jobs
+  jobs get <id> --server <url> --key <name>
+        Signed GET /console/v0/jobs/{id}
+  activity list [--actor-id <id>] [--action <s>] [--outcome <s>] [--since <unix>]
+      [--until <unix>] [--before-id <n>] [--limit <n>] --server <url> --key <name>
+        Signed GET /console/v0/activity (AI activity)
+  audit list [--actor-type <t>] [--actor-id <id>] [--action <s>] [--target-type <t>]
+      [--target-id <id>] [--outcome <s>] [--request-id <id>] [--since <unix>]
+      [--until <unix>] [--before-id <n>] [--limit <n>] --server <url> --key <name>
+        Signed GET /console/v0/audit
+  logs tail [--source job|node] [--node-id <id>] [--job-id <id>] [--since <unix>]
+      [--until <unix>] [--limit <n>] --server <url> --key <name>
+        Signed GET /console/v0/logs
+  ssh <user@host> [--port <n>] [--identity <file>] [--remote-bin <path>] [--] <remote-args...>
+        Run a whitelisted suzumectl command on the server over SSH. This
+        machine runs the OpenSSH ssh binary directly (no local shell) with a
+        fixed argument array and "--" before the destination. Only
+        "version", "admin recover", "oauth code approve|deny" and
+        "oauth dcr pending|approve|deny" are allowed remotely; every remote
+        argument is passed to the remote shell individually single-quoted.
+        Destinations starting with '-' are rejected and OpenSSH settings
+        (StrictHostKeyChecking, BatchMode) are left to the user's config.
+        Pass "--" before remote arguments that start with '-'.
   version   Print version, commit, Go version and OS/arch (with --json for JSON)
   help      Print this help and the exit code contract
 
 Global flags (accepted before or after the subcommand):
   --socket PATH   Local Console Unix socket path
                   (default ` + ipc.DefaultSocketPath + `; env SUZUMECTL_SOCKET)
-  --server URL    Server base URL (required by 'meta'; env SUZUMECTL_SERVER)
+  --server URL    Server base URL (required by 'meta' and the signed Console
+                  API commands; env SUZUMECTL_SERVER)
   --config PATH   Configuration file path (env SUZUMECTL_CONFIG)
   --json          Emit machine-readable JSON; with --json errors are written
                   to stderr as {"error":{code,http_status,retryable,detail,hint}}
   --yes           Skip the interactive confirmation of a management action
   --principal ID  Administrator principal for 'admin recover' (required) and
                   optional attribution for 'oauth code approve|deny'
-  --reason TEXT   Decision reason for 'oauth code deny' and 'oauth dcr deny'
+  --reason TEXT   Decision reason for 'oauth code deny', 'oauth dcr deny'
+                  and 'approvals approve|deny'
   --acknowledge-redirect-host
                   Acknowledge the danger phishing warning for
                   'oauth code approve'
@@ -391,10 +547,38 @@ Global flags (accepted before or after the subcommand):
   --label TEXT    Device key label for 'key generate' / 'key register'
   --key-dir PATH  Local device key directory (default
                   <UserConfigDir>/suzumectl/keys)
-  --key NAME      Device key for 'key register', 'auth status' and
-                  'credentials list' (local name, key_id, server id or jkt)
+  --key NAME      Device key for the signed Console API commands 'overview',
+                  'nodes', 'pairing', 'approvals', 'jobs', 'activity', 'audit',
+                  'logs', 'credentials ...', 'auth status' and 'key register'
+                  (local name, key_id, server id or jkt)
   --auth-key NAME Existing registered device key used to authenticate
                   'key register'
+  --port N        SSH port (integer 1..65535) for 'ssh'
+  --identity FILE SSH identity file for 'ssh' (must exist; its contents are
+                  not read)
+  --remote-bin PATH
+                  Remote suzumectl binary path for 'ssh' (default suzumectl)
+  --code CODE     8-character Crockford Base32 confirmation code for
+                  'pairing approve'
+  --limit N       Page size for jobs/activity/audit list and logs tail
+  --since UNIX    Lower bound (Unix seconds) for activity/audit/logs
+  --until UNIX    Upper bound (Unix seconds) for activity/audit/logs
+  --before-id N   Cursor (this id or older) for activity/audit
+  --action S      Filter: action for activity/audit
+  --actor-id ID   Filter: actor id for activity/audit
+  --actor-type T  Filter: actor type (owner/ai/node/client/system/cli) for audit
+  --target-type T Filter: target type for audit
+  --target-id ID  Filter: target id for audit
+  --outcome S     Filter: outcome (success/failure/denied) for activity/audit
+  --request-id ID Filter: request id for audit
+  --state S       Filter: job state for jobs list
+  --node-id ID    Filter: node id for jobs list and logs tail
+  --principal-id ID Filter: principal id for jobs list
+  --status S      Filter: status for pairing list and approvals list
+  --source S      Filter: log source (job/node) for logs tail
+  --job-id ID     Filter: job id for logs tail
+  --group-id ID   Filter: node group for nodes list
+  --all           Include all entries (nodes list)
   -h, --help      Print this help and exit 0
 
 Environment:
