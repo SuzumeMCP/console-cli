@@ -2,6 +2,9 @@
 //
 // PR-1 provides the command skeleton: global flags, the version and help
 // subcommands, and the exit code contract shared with internal/ipc.
+//
+// PR-2 adds the local console.sock management commands: admin recover,
+// oauth code approve|deny and oauth dcr pending|approve|deny.
 package main
 
 import (
@@ -27,7 +30,7 @@ var (
 )
 
 func main() {
-	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, os.Getenv))
+	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr, os.Getenv))
 }
 
 // globalOptions holds the flags shared by every subcommand.
@@ -37,6 +40,14 @@ type globalOptions struct {
 	config string
 	json   bool
 	help   bool
+
+	// PR-2 action flags. They are parsed with the global flags so they may
+	// appear before or after the subcommand; each management command uses
+	// only the ones that apply to it.
+	yes                     bool
+	principal               string
+	reason                  string
+	acknowledgeRedirectHost bool
 }
 
 // usageError is an invalid invocation that maps to exitcode.Usage.
@@ -50,10 +61,10 @@ func usagef(format string, args ...any) error {
 	return &usageError{msg: fmt.Sprintf(format, args...)}
 }
 
-// run executes suzumectl with args and returns the process exit code. stdout
-// and stderr are injected for tests; getenv supplies env vars (os.Getenv in
-// main).
-func run(args []string, stdout, stderr io.Writer, getenv func(string) string) int {
+// run executes suzumectl with args and returns the process exit code. stdin,
+// stdout and stderr are injected for tests; getenv supplies env vars
+// (os.Getenv in main).
+func run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(string) string) int {
 	if stdout == nil {
 		stdout = io.Discard
 	}
@@ -63,9 +74,12 @@ func run(args []string, stdout, stderr io.Writer, getenv func(string) string) in
 	if getenv == nil {
 		getenv = os.Getenv
 	}
+	if stdin == nil {
+		stdin = strings.NewReader("")
+	}
 	opts, positional, err := parseArgs(args, getenv)
 	if err != nil {
-		fmt.Fprintf(stderr, "suzumectl: %v\n", err)
+		writeError(stderr, err)
 		fmt.Fprintln(stderr, "Run 'suzumectl help' for usage.")
 		return exitcode.Usage
 	}
@@ -80,6 +94,15 @@ func run(args []string, stdout, stderr io.Writer, getenv func(string) string) in
 	cmd := positional[0]
 	rest := positional[1:]
 
+	env := &commandEnv{
+		opts:   opts,
+		stdin:  stdin,
+		stdout: stdout,
+		stderr: stderr,
+		json:   opts.json,
+	}
+
+	var cmdErr error
 	switch cmd {
 	case "help":
 		if len(rest) > 0 {
@@ -95,16 +118,33 @@ func run(args []string, stdout, stderr io.Writer, getenv func(string) string) in
 			fmt.Fprintln(stderr, "Run 'suzumectl help' for usage.")
 			return exitcode.Usage
 		}
-		if err := writeVersion(stdout, opts.json); err != nil {
-			fmt.Fprintf(stderr, "suzumectl: %v\n", err)
-			return exitCodeOfError(err)
-		}
-		return exitcode.OK
+		cmdErr = writeVersion(stdout, opts.json)
+	case "admin":
+		cmdErr = env.runAdmin(rest)
+	case "oauth":
+		cmdErr = env.runOAuth(rest)
 	default:
 		fmt.Fprintf(stderr, "suzumectl: unknown command %q\n", cmd)
 		fmt.Fprintln(stderr, "Run 'suzumectl help' for usage.")
 		return exitcode.Usage
 	}
+	if cmdErr != nil {
+		writeError(stderr, cmdErr)
+		if exitCodeOfError(cmdErr) == exitcode.Usage {
+			fmt.Fprintln(stderr, "Run 'suzumectl help' for usage.")
+		}
+		return exitCodeOfError(cmdErr)
+	}
+	return exitcode.OK
+}
+
+// commandEnv carries the parsed options and streams of one invocation.
+type commandEnv struct {
+	opts   *globalOptions
+	stdin  io.Reader
+	stdout io.Writer
+	stderr io.Writer
+	json   bool
 }
 
 // parseArgs parses the global flags (which may appear before or after the
@@ -156,17 +196,24 @@ func parseArgs(args []string, getenv func(string) string) (*globalOptions, []str
 				return nil, nil, usagef("flag %q does not take a value", a)
 			}
 			opts.help = true
-		case "json":
+		case "json", "yes", "acknowledge-redirect-host":
+			b := true
 			if hasVal {
-				b, err := strconv.ParseBool(val)
+				parsed, err := strconv.ParseBool(val)
 				if err != nil {
-					return nil, nil, usagef("invalid value %q for flag --json: want true or false", val)
+					return nil, nil, usagef("invalid value %q for flag --%s: want true or false", val, name)
 				}
-				opts.json = b
-			} else {
-				opts.json = true
+				b = parsed
 			}
-		case "socket", "server", "config":
+			switch name {
+			case "json":
+				opts.json = b
+			case "yes":
+				opts.yes = b
+			case "acknowledge-redirect-host":
+				opts.acknowledgeRedirectHost = b
+			}
+		case "socket", "server", "config", "principal", "reason":
 			if !hasVal {
 				if i+1 >= len(args) {
 					return nil, nil, usagef("flag --%s requires a value", name)
@@ -181,6 +228,10 @@ func parseArgs(args []string, getenv func(string) string) (*globalOptions, []str
 				opts.server = val
 			case "config":
 				opts.config = val
+			case "principal":
+				opts.principal = val
+			case "reason":
+				opts.reason = val
 			}
 		default:
 			return nil, nil, usagef("unknown flag %q", a)
@@ -234,6 +285,21 @@ Usage:
   suzumectl [global flags] <command> [arguments]
 
 Commands:
+  admin recover [<principal_id>] [--principal <id>] [--yes]
+        Revoke every existing Console session and refresh token of the
+        administrator (SSH/MFA recovery) and record recovery_via_cli in the
+        audit log. Asks for confirmation unless --yes is given; fails closed
+        (exit 2) when stdin is not an interactive terminal.
+  oauth code approve <8-digit code> [--yes] [--acknowledge-redirect-host]
+        Approve the pending OAuth authorization request for the 8-digit code
+  oauth code deny <8-digit code> [--yes] [--reason <text>]
+        Deny the pending OAuth authorization request for the 8-digit code
+  oauth dcr pending
+        List dynamic client registrations (DCR) waiting for approval
+  oauth dcr approve <client_id> [--yes]
+        Approve a pending DCR client
+  oauth dcr deny <client_id> [--yes] [--reason <text>]
+        Deny and delete a pending DCR client
   version   Print version, commit, Go version and OS/arch (with --json for JSON)
   help      Print this help and the exit code contract
 
@@ -244,6 +310,13 @@ Global flags (accepted before or after the subcommand):
                   (env SUZUMECTL_SERVER)
   --config PATH   Configuration file path (env SUZUMECTL_CONFIG)
   --json          Emit machine-readable JSON
+  --yes           Skip the interactive confirmation of a management action
+  --principal ID  Administrator principal for 'admin recover' (required) and
+                  optional attribution for 'oauth code approve|deny'
+  --reason TEXT   Decision reason for 'oauth code deny' and 'oauth dcr deny'
+  --acknowledge-redirect-host
+                  Acknowledge the danger phishing warning for
+                  'oauth code approve'
   -h, --help      Print this help and exit 0
 
 Environment:

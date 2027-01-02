@@ -1,0 +1,116 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"strings"
+
+	"github.com/SuzumeMCP/console-cli/internal/ipc"
+)
+
+// Local Console socket routes (SuzumeMCP/server internal/consoleipc).
+const (
+	pathAdminRecover     = "/v0/admin/recover"
+	pathOAuthCodeApprove = "/v0/oauth/code/approve"
+	pathOAuthCodeDeny    = "/v0/oauth/code/deny"
+	pathOAuthDCRPending  = "/v0/oauth/dcr/pending"
+	// dcrPathPrefix is joined with "<url.PathEscape(client_id)>/{approve,deny}".
+	dcrPathPrefix = "/v0/oauth/dcr/"
+)
+
+// adminRecoverRequest mirrors the JSON body of POST /v0/admin/recover.
+type adminRecoverRequest struct {
+	PrincipalID string `json:"principal_id"`
+}
+
+// recoverResult mirrors core.RecoverResult returned by POST /v0/admin/recover.
+type recoverResult struct {
+	PrincipalID     string `json:"principal_id"`
+	TokensRevoked   int64  `json:"tokens_revoked"`
+	SessionsRevoked int64  `json:"sessions_revoked"`
+	Action          string `json:"action"`
+}
+
+// runAdmin implements `suzumectl admin ...`.
+func (e *commandEnv) runAdmin(args []string) error {
+	if len(args) == 0 {
+		return usagef("admin requires a subcommand: admin recover [<principal_id>] [--principal <id>] [--yes]")
+	}
+	switch args[0] {
+	case "recover":
+		return e.adminRecover(args[1:])
+	default:
+		return usagef("unknown admin subcommand %q (available: recover)", args[0])
+	}
+}
+
+// adminRecover implements `suzumectl admin recover [<principal_id>] [--principal <id>] [--yes]`.
+func (e *commandEnv) adminRecover(args []string) error {
+	if err := e.rejectFlags("'admin recover'", true, true, false, false); err != nil {
+		return err
+	}
+	if len(args) > 1 {
+		return usagef("admin recover takes at most one positional principal id")
+	}
+	principalID := strings.TrimSpace(e.opts.principal)
+	if len(args) == 1 {
+		positional := strings.TrimSpace(args[0])
+		if principalID != "" && positional != "" {
+			return usagef("principal id given both with --principal and as an argument; pass only one")
+		}
+		if positional != "" {
+			principalID = positional
+		}
+	}
+	if err := validatePrincipalID(principalID); err != nil {
+		return err
+	}
+	client, err := ipc.NewClient(e.opts.socket)
+	if err != nil {
+		return err
+	}
+	defer client.Close()
+
+	prompt := fmt.Sprintf("WARNING: admin recover revokes ALL existing sessions and refresh tokens of principal '%s'.\n"+
+		"The recovery is recorded in the audit log (recovery_via_cli) and cannot be undone.\nProceed?",
+		escapeControl(principalID))
+	if err := e.confirm(prompt); err != nil {
+		return err
+	}
+
+	resp, err := client.Post(context.Background(), pathAdminRecover, adminRecoverRequest{PrincipalID: principalID})
+	if err != nil {
+		return err
+	}
+	if e.json {
+		return writeRawJSON(e.stdout, resp)
+	}
+	var res recoverResult
+	if err := resp.DecodeJSON(&res); err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(e.stdout,
+		"Administrator recovered\n  principal_id: %s\n  sessions_revoked: %d\n  tokens_revoked: %d\n  action: %s\n",
+		escapeControl(res.PrincipalID), res.SessionsRevoked, res.TokensRevoked, escapeControl(res.Action))
+	if err != nil {
+		return fmt.Errorf("write output: %w", err)
+	}
+	return nil
+}
+
+// rejectFlags refuses action flags that do not apply to the current command.
+func (e *commandEnv) rejectFlags(cmd string, allowYes, allowPrincipal, allowReason, allowAck bool) error {
+	if e.opts.yes && !allowYes {
+		return usagef("--yes is not valid for %s", cmd)
+	}
+	if e.opts.principal != "" && !allowPrincipal {
+		return usagef("--principal is not valid for %s", cmd)
+	}
+	if e.opts.reason != "" && !allowReason {
+		return usagef("--reason is not valid for %s", cmd)
+	}
+	if e.opts.acknowledgeRedirectHost && !allowAck {
+		return usagef("--acknowledge-redirect-host is not valid for %s", cmd)
+	}
+	return nil
+}
