@@ -98,19 +98,45 @@ func (e *commandEnv) adminRecover(args []string) error {
 	return nil
 }
 
-// rejectFlags refuses action flags that do not apply to the current command.
-func (e *commandEnv) rejectFlags(cmd string, allowYes, allowPrincipal, allowReason, allowAck bool) error {
-	if e.opts.yes && !allowYes {
+// allowedFlags lists which action flags a command accepts.
+type allowedFlags struct {
+	yes, principal, reason, ack          bool
+	alg, label, keyDir, key, existingKey bool
+}
+
+// checkFlags refuses action flags that do not apply to cmd.
+func (e *commandEnv) checkFlags(cmd string, a allowedFlags) error {
+	if e.opts.yes && !a.yes {
 		return usagef("--yes is not valid for %s", cmd)
 	}
-	if e.opts.principal != "" && !allowPrincipal {
+	if e.opts.principal != "" && !a.principal {
 		return usagef("--principal is not valid for %s", cmd)
 	}
-	if e.opts.reason != "" && !allowReason {
+	if e.opts.reason != "" && !a.reason {
 		return usagef("--reason is not valid for %s", cmd)
 	}
-	if e.opts.acknowledgeRedirectHost && !allowAck {
+	if e.opts.acknowledgeRedirectHost && !a.ack {
 		return usagef("--acknowledge-redirect-host is not valid for %s", cmd)
 	}
+	if e.opts.alg != "" && !a.alg {
+		return usagef("--alg is not valid for %s", cmd)
+	}
+	if e.opts.label != "" && !a.label {
+		return usagef("--label is not valid for %s", cmd)
+	}
+	if e.opts.keyDir != "" && !a.keyDir {
+		return usagef("--key-dir is not valid for %s", cmd)
+	}
+	if e.opts.key != "" && !a.key {
+		return usagef("--key is not valid for %s", cmd)
+	}
+	if e.opts.existingKey != "" && !a.existingKey {
+		return usagef("--auth-key is not valid for %s", cmd)
+	}
 	return nil
+}
+
+// rejectFlags refuses action flags that do not apply to the current command.
+func (e *commandEnv) rejectFlags(cmd string, allowYes, allowPrincipal, allowReason, allowAck bool) error {
+	return e.checkFlags(cmd, allowedFlags{yes: allowYes, principal: allowPrincipal, reason: allowReason, ack: allowAck})
 }

@@ -8,6 +8,10 @@
 //
 // PR-3 adds `suzumectl meta` (GET /api/v0/meta over HTTPS with a fail-closed
 // URL guard) and routes every server error through internal/errfmt.
+//
+// PR-4 adds local device key management (`key generate|list|show|delete|register`)
+// and per-request RFC 9421 / DPoP signed Console commands (`auth status`,
+// `credentials list`).
 package main
 
 import (
@@ -51,6 +55,13 @@ type globalOptions struct {
 	principal               string
 	reason                  string
 	acknowledgeRedirectHost bool
+
+	// PR-4 device key flags.
+	alg         string
+	label       string
+	keyDir      string
+	key         string
+	existingKey string
 }
 
 // usageError is an invalid invocation that maps to exitcode.Usage.
@@ -82,6 +93,10 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 	}
 	opts, positional, err := parseArgs(args, getenv)
 	if err != nil {
+		if hasJSONFlag(args) {
+			writeErrorTo(stderr, err, true)
+			return exitcode.Usage
+		}
 		writeErrorTo(stderr, err, false)
 		fmt.Fprintln(stderr, "Run 'suzumectl help' for usage.")
 		return exitcode.Usage
@@ -91,11 +106,21 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 		return exitcode.OK
 	}
 	if len(positional) == 0 {
+		if opts.json {
+			writeErrorTo(stderr, usagef("a command is required"), true)
+			return exitcode.Usage
+		}
 		writeHelp(stderr)
 		return exitcode.Usage
 	}
 	cmd := positional[0]
 	rest := positional[1:]
+	writeUsageError := func(ferr error) {
+		writeErrorTo(stderr, ferr, opts.json)
+		if !opts.json {
+			fmt.Fprintln(stderr, "Run 'suzumectl help' for usage.")
+		}
+	}
 
 	env := &commandEnv{
 		opts:   opts,
@@ -109,16 +134,14 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 	switch cmd {
 	case "help":
 		if len(rest) > 0 {
-			fmt.Fprintf(stderr, "suzumectl: unknown help topic %q\n", rest[0])
-			fmt.Fprintln(stderr, "Run 'suzumectl help' for usage.")
+			writeUsageError(usagef("unknown help topic %q", rest[0]))
 			return exitcode.Usage
 		}
 		writeHelp(stdout)
 		return exitcode.OK
 	case "version":
 		if len(rest) > 0 {
-			fmt.Fprintf(stderr, "suzumectl: version takes no arguments (got %q)\n", rest[0])
-			fmt.Fprintln(stderr, "Run 'suzumectl help' for usage.")
+			writeUsageError(usagef("version takes no arguments (got %q)", rest[0]))
 			return exitcode.Usage
 		}
 		cmdErr = writeVersion(stdout, opts.json)
@@ -128,9 +151,14 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 		cmdErr = env.runOAuth(rest)
 	case "meta":
 		cmdErr = env.runMeta(rest)
+	case "key":
+		cmdErr = env.runKey(rest)
+	case "auth":
+		cmdErr = env.runAuth(rest)
+	case "credentials":
+		cmdErr = env.runCredentials(rest)
 	default:
-		fmt.Fprintf(stderr, "suzumectl: unknown command %q\n", cmd)
-		fmt.Fprintln(stderr, "Run 'suzumectl help' for usage.")
+		writeUsageError(usagef("unknown command %q", cmd))
 		return exitcode.Usage
 	}
 	if cmdErr != nil {
@@ -219,7 +247,7 @@ func parseArgs(args []string, getenv func(string) string) (*globalOptions, []str
 			case "acknowledge-redirect-host":
 				opts.acknowledgeRedirectHost = b
 			}
-		case "socket", "server", "config", "principal", "reason":
+		case "socket", "server", "config", "principal", "reason", "alg", "label", "key-dir", "key", "auth-key":
 			if !hasVal {
 				if i+1 >= len(args) {
 					return nil, nil, usagef("flag --%s requires a value", name)
@@ -238,6 +266,16 @@ func parseArgs(args []string, getenv func(string) string) (*globalOptions, []str
 				opts.principal = val
 			case "reason":
 				opts.reason = val
+			case "alg":
+				opts.alg = val
+			case "label":
+				opts.label = val
+			case "key-dir":
+				opts.keyDir = val
+			case "key":
+				opts.key = val
+			case "auth-key":
+				opts.existingKey = val
 			}
 		default:
 			return nil, nil, usagef("unknown flag %q", a)
@@ -311,6 +349,26 @@ Commands:
         api_version, profiles, features and limits. --server or
         SUZUMECTL_SERVER is required; https:// is required except for
         loopback hosts (127.0.0.1, ::1, localhost) which may use http://.
+  key generate [--alg rfc9421|dpop] [--label <text>] [--key-dir <dir>]
+        Generate a local ECDSA P-256 device key (rfc9421 is the default and
+        signs requests with RFC 9421; dpop signs DPoP proofs). The private key
+        is stored with 0600 permissions and never printed.
+  key list [--key-dir <dir>]
+        List locally stored device keys (public metadata only)
+  key show <name-or-key-id> [--key-dir <dir>]
+        Show a key's public metadata and public_key (base64 SPKI DER)
+  key delete <name-or-key-id> [--yes] [--key-dir <dir>]
+        Delete a locally stored device key (requires confirmation or --yes)
+  key register --server <url> --key <name-or-key-id> --label <label> [--auth-key <name-or-key-id>]
+        Register a device key with the server. Uses an existing registered
+        device key (--auth-key) plus a TOTP reauth (scope keys.manage,
+        target_id "new") to call POST /console/v0/auth/device-keys. Without a
+        registered key it prints the first-registration instructions and
+        public_key/alg/key_id/jkt.
+  auth status --server <url> --key <name-or-key-id>
+        Sign GET /console/v0/auth/me per request and report auth_method/key_id
+  credentials list --server <url> --key <name-or-key-id>
+        List the authenticated administrator's Console credentials
   version   Print version, commit, Go version and OS/arch (with --json for JSON)
   help      Print this help and the exit code contract
 
@@ -328,6 +386,15 @@ Global flags (accepted before or after the subcommand):
   --acknowledge-redirect-host
                   Acknowledge the danger phishing warning for
                   'oauth code approve'
+  --alg rfc9421|dpop
+                  Device key algorithm for 'key generate'
+  --label TEXT    Device key label for 'key generate' / 'key register'
+  --key-dir PATH  Local device key directory (default
+                  <UserConfigDir>/suzumectl/keys)
+  --key NAME      Device key for 'key register', 'auth status' and
+                  'credentials list' (local name, key_id, server id or jkt)
+  --auth-key NAME Existing registered device key used to authenticate
+                  'key register'
   -h, --help      Print this help and exit 0
 
 Environment:
@@ -344,6 +411,34 @@ Exit codes:
   5  canceled
 `
 	_, _ = io.WriteString(w, help)
+}
+
+// hasJSONFlag reports whether args request --json output. It is used before
+// parseArgs succeeds so global flag parse errors and unknown commands also
+// emit the machine-readable error envelope when --json was asked for.
+func hasJSONFlag(args []string) bool {
+	want := false
+	for _, a := range args {
+		if a == "--" {
+			break
+		}
+		name := strings.TrimPrefix(a, "--")
+		if name == a {
+			name = strings.TrimPrefix(a, "-")
+		}
+		if name == "json" {
+			want = true
+			continue
+		}
+		if eq := strings.IndexByte(name, '='); eq >= 0 && name[:eq] == "json" {
+			if b, err := strconv.ParseBool(name[eq+1:]); err == nil {
+				want = b
+			} else {
+				want = true
+			}
+		}
+	}
+	return want
 }
 
 // exitCodeOfError maps an error to the suzumectl exit code contract.
