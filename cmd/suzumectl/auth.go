@@ -115,7 +115,7 @@ func (e *commandEnv) authStatus() error {
 // runCredentials implements `suzumectl credentials ...`.
 func (e *commandEnv) runCredentials(args []string) error {
 	if len(args) == 0 {
-		return usagef("credentials requires a subcommand: credentials list")
+		return usagef("credentials requires a subcommand: credentials list|revoke|delete")
 	}
 	switch args[0] {
 	case "list":
@@ -123,8 +123,18 @@ func (e *commandEnv) runCredentials(args []string) error {
 			return usagef("credentials list takes no arguments")
 		}
 		return e.credentialsList()
+	case "revoke":
+		if len(args) != 2 {
+			return usagef("credentials revoke requires exactly one <id>")
+		}
+		return e.credentialsAdminAction("revoke", args[1])
+	case "delete":
+		if len(args) != 2 {
+			return usagef("credentials delete requires exactly one <id>")
+		}
+		return e.credentialsAdminAction("delete", args[1])
 	default:
-		return usagef("unknown credentials subcommand %q (available: list)", args[0])
+		return usagef("unknown credentials subcommand %q (available: list, revoke, delete)", args[0])
 	}
 }
 
