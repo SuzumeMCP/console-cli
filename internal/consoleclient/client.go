@@ -404,9 +404,8 @@ func (c *Client) signRFC9421(req *http.Request, body []byte) error {
 	}
 	base.WriteString(`"@signature-params": ` + compsText.String() + paramsText)
 	// RFC 9421 mandates SHA-256 over the signature base (a protocol transcript
-	// hash, never password storage); the Authorization header value is covered
+	// hash, not credential storage); the Authorization header value is covered
 	// because the server requires it when present.
-	// codeql[go/weak-sensitive-data-hashing]
 	sum := sha256.Sum256([]byte(base.String()))
 	rawSig, err := c.signP256(sum[:])
 	if err != nil {

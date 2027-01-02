@@ -100,8 +100,8 @@ func (e *commandEnv) adminRecover(args []string) error {
 
 // allowedFlags lists which action flags a command accepts.
 type allowedFlags struct {
-	yes, principal, reason, ack      bool
-	alg, label, keyDir, key, authKey bool
+	yes, principal, reason, ack          bool
+	alg, label, keyDir, key, existingKey bool
 }
 
 // checkFlags refuses action flags that do not apply to cmd.
@@ -130,7 +130,7 @@ func (e *commandEnv) checkFlags(cmd string, a allowedFlags) error {
 	if e.opts.key != "" && !a.key {
 		return usagef("--key is not valid for %s", cmd)
 	}
-	if e.opts.authKey != "" && !a.authKey {
+	if e.opts.existingKey != "" && !a.existingKey {
 		return usagef("--auth-key is not valid for %s", cmd)
 	}
 	return nil

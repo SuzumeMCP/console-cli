@@ -383,7 +383,7 @@ func TestCLIKeyRegisterBootstrapGuidance(t *testing.T) {
 type registerFakeServer struct {
 	mu           sync.Mutex
 	mode         string // "rfc9421" or "dpop"
-	authKey      *devicekey.Key
+	signer       *devicekey.Key
 	target       devicekey.Meta
 	wantLabel    string
 	reauthToken  string
@@ -432,7 +432,7 @@ func (f *registerFakeServer) handler(w http.ResponseWriter, r *http.Request) {
 	var err error
 	if f.mode == "dpop" {
 		var info *testDPoPInfo
-		info, err = verifyTestDPoP(r, f.authKey)
+		info, err = verifyTestDPoP(r, f.signer)
 		if err == nil {
 			if f.jtis[info.JTI] {
 				err = errors.New("DPoP jti was already used")
@@ -451,7 +451,7 @@ func (f *registerFakeServer) handler(w http.ResponseWriter, r *http.Request) {
 			f.consumed = true
 		}
 	} else {
-		params, err = verifyTestRFC9421(r, body, f.authKey)
+		params, err = verifyTestRFC9421(r, body, f.signer)
 		if err == nil {
 			if f.nonces[params["nonce"]] {
 				err = errors.New("signature nonce was already used")
@@ -544,7 +544,7 @@ func newRegisterFixture(t *testing.T, mode, authAlg, targetAlg string) (string, 
 		t.Fatalf("UpdateMeta(auth): %v", err)
 	}
 	target := testDeviceKey(t, dir, targetAlg, "target")
-	f.authKey = auth
+	f.signer = auth
 	f.target = target.Meta
 	return dir, auth, target, f, srv
 }
@@ -842,7 +842,7 @@ func TestCLIKeyRegisterAutoSelectSingleAuthKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	target := testDeviceKey(t, dir, devicekey.AlgRFC9421, "target")
-	f.authKey = auth
+	f.signer = auth
 	f.target = target.Meta
 	oldTOTP := readTOTPCode
 	readTOTPCode = func(*commandEnv) (string, error) { return "424242", nil }

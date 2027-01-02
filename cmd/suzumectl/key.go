@@ -223,7 +223,7 @@ func (e *commandEnv) keyRegister(args []string) error {
 	if len(args) > 0 {
 		return usagef("key register takes no positional arguments")
 	}
-	if err := e.checkFlags("'key register'", allowedFlags{label: true, keyDir: true, key: true, authKey: true}); err != nil {
+	if err := e.checkFlags("'key register'", allowedFlags{label: true, keyDir: true, key: true, existingKey: true}); err != nil {
 		return err
 	}
 	if strings.TrimSpace(e.opts.key) == "" {
@@ -256,10 +256,10 @@ func (e *commandEnv) keyRegister(args []string) error {
 	// Pick the authenticating key: explicit --auth-key, otherwise a single
 	// locally recorded registered key for the same server.
 	var authMeta devicekey.Meta
-	if strings.TrimSpace(e.opts.authKey) != "" {
-		authMeta, err = devicekey.GetMeta(dir, e.opts.authKey)
+	if strings.TrimSpace(e.opts.existingKey) != "" {
+		authMeta, err = devicekey.GetMeta(dir, e.opts.existingKey)
 		if err != nil {
-			return keyRefError(err, e.opts.authKey)
+			return keyRefError(err, e.opts.existingKey)
 		}
 		if authMeta.Name == target.Name {
 			return usagef("--auth-key must be a different, already registered device key")
@@ -282,11 +282,11 @@ func (e *commandEnv) keyRegister(args []string) error {
 		}
 	}
 
-	authKey, err := devicekey.Load(dir, authMeta.Name)
+	signingKey, err := devicekey.Load(dir, authMeta.Name)
 	if err != nil {
 		return noticeKeyLoadError(err, authMeta.Name)
 	}
-	client, err := consoleclient.New(base, authKey, consoleclient.Options{})
+	client, err := consoleclient.New(base, signingKey, consoleclient.Options{})
 	if err != nil {
 		return err
 	}

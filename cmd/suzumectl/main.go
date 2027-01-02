@@ -57,11 +57,11 @@ type globalOptions struct {
 	acknowledgeRedirectHost bool
 
 	// PR-4 device key flags.
-	alg     string
-	label   string
-	keyDir  string
-	key     string
-	authKey string
+	alg         string
+	label       string
+	keyDir      string
+	key         string
+	existingKey string
 }
 
 // usageError is an invalid invocation that maps to exitcode.Usage.
@@ -275,7 +275,7 @@ func parseArgs(args []string, getenv func(string) string) (*globalOptions, []str
 			case "key":
 				opts.key = val
 			case "auth-key":
-				opts.authKey = val
+				opts.existingKey = val
 			}
 		default:
 			return nil, nil, usagef("unknown flag %q", a)

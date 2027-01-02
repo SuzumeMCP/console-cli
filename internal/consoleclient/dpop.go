@@ -67,8 +67,7 @@ func (c *Client) signDPoP(req *http.Request, nonce string) error {
 	}
 	if c.accessToken != "" {
 		// RFC 9449 defines ath as base64url(SHA-256(access token)); this is a
-		// protocol binding, never password storage.
-		// codeql[go/weak-sensitive-data-hashing]
+		// protocol binding, not credential storage.
 		athSum := sha256.Sum256([]byte(c.accessToken))
 		claims.ATH = base64.RawURLEncoding.EncodeToString(athSum[:])
 	}
