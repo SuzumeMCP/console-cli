@@ -3,21 +3,44 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	stderrors "errors"
 	"fmt"
 	"io"
+	"sort"
 	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
 	"unicode/utf8"
 
+	"github.com/SuzumeMCP/console-cli/internal/errfmt"
 	"github.com/SuzumeMCP/console-cli/internal/ipc"
 )
 
-// writeError prints err to w with every control character escaped, so server
-// error details or user input can never inject terminal escape sequences.
-func writeError(w io.Writer, err error) {
+// writeErrorTo prints err to w. SuzumeMCP server errors are rendered through
+// internal/errfmt (code, HTTP status, retryable, bounded and escaped detail,
+// description and next-step hint). With --json active every error is written
+// as the machine-readable {"error":{...}} envelope on stderr. Other errors
+// keep the plain "suzumectl: ..." form with control characters escaped, plus
+// the missing-socket hint.
+func writeErrorTo(w io.Writer, err error, asJSON bool) {
 	if err == nil {
+		return
+	}
+	if asJSON {
+		info, ok := errfmt.FromError(err)
+		if !ok {
+			info = errfmt.Info{Detail: err.Error()}
+			var ue *usageError
+			if stderrors.As(err, &ue) {
+				info.Hint = "Run 'suzumectl help' for usage."
+			}
+		}
+		_ = errfmt.WriteJSON(w, info)
+		return
+	}
+	if info, ok := errfmt.FromError(err); ok {
+		_ = errfmt.WriteHuman(w, "suzumectl: ", info)
 		return
 	}
 	_, _ = fmt.Fprintf(w, "suzumectl: %s\n", escapeControl(err.Error()))
@@ -26,56 +49,28 @@ func writeError(w io.Writer, err error) {
 	}
 }
 
-// escapeControl renders s safe for terminal output: control characters
-// (C0, DEL, C1), backslash and other non-printable runes are replaced with
-// visible escape sequences so neither user input nor server data can drive
-// the terminal.
-func escapeControl(s string) string {
-	var b strings.Builder
-	b.Grow(len(s))
-	for i := 0; i < len(s); {
-		r, size := utf8.DecodeRuneInString(s[i:])
-		if r == utf8.RuneError && size == 1 {
-			fmt.Fprintf(&b, "\\x%02x", s[i])
-			i++
-			continue
-		}
-		i += size
-		switch {
-		case r == '\\':
-			b.WriteString(`\\`)
-		case r == '\n':
-			b.WriteString(`\n`)
-		case r == '\r':
-			b.WriteString(`\r`)
-		case r == '\t':
-			b.WriteString(`\t`)
-		case r < 0x20 || r == 0x7f:
-			fmt.Fprintf(&b, "\\x%02x", r)
-		case !strconv.IsPrint(r):
-			if r <= 0xffff {
-				fmt.Fprintf(&b, "\\u%04x", r)
-			} else {
-				fmt.Fprintf(&b, "\\U%08x", r)
-			}
-		default:
-			b.WriteRune(r)
-		}
-	}
-	return b.String()
-}
+// escapeControl renders s safe for terminal output. It is a thin wrapper around
+// errfmt.EscapeControl shared by the renderers of this package.
+func escapeControl(s string) string { return errfmt.EscapeControl(s) }
 
 // writeRawJSON writes a successful server response as machine-readable JSON.
+// Normally the server's JSON is emitted verbatim ("as-is"); see
+// writeSanitizedJSON for the control-character handling.
+func writeRawJSON(w io.Writer, resp *ipc.Response) error {
+	if resp == nil {
+		return fmt.Errorf("server returned no response")
+	}
+	return writeSanitizedJSON(w, resp.Body)
+}
+
+// writeSanitizedJSON writes a JSON response body as machine-readable JSON.
 // Normally the server's JSON is emitted verbatim ("as-is"). A valid response
 // that nevertheless contains raw control or non-printable runes (for example
 // C1 controls inside a string, which JSON allows unescaped) is re-encoded
 // with those runes replaced by visible escapes, so the terminal never
 // receives raw control bytes.
-func writeRawJSON(w io.Writer, resp *ipc.Response) error {
-	if resp == nil {
-		return fmt.Errorf("server returned no response")
-	}
-	trimmed := bytes.TrimSpace(resp.Body)
+func writeSanitizedJSON(w io.Writer, body []byte) error {
+	trimmed := bytes.TrimSpace(body)
 	if len(trimmed) == 0 {
 		return fmt.Errorf("server returned an empty response")
 	}
@@ -171,36 +166,7 @@ func sanitizeJSONValue(v any) any {
 }
 
 func sanitizeJSONString(s string) string {
-	if utf8.ValidString(s) && jsonStringSafe(s) {
-		return s
-	}
-	var b strings.Builder
-	b.Grow(len(s))
-	for _, r := range s {
-		switch {
-		case r == utf8.RuneError:
-			b.WriteString(`\ufffd`)
-		case r < 0x20 || strconv.IsPrint(r):
-			b.WriteRune(r)
-		case r <= 0xffff:
-			fmt.Fprintf(&b, `\u%04x`, r)
-		default:
-			fmt.Fprintf(&b, `\U%08x`, r)
-		}
-	}
-	return b.String()
-}
-
-func jsonStringSafe(s string) bool {
-	for _, r := range s {
-		if r < 0x20 {
-			continue
-		}
-		if !strconv.IsPrint(r) {
-			return false
-		}
-	}
-	return true
+	return errfmt.SanitizeJSONString(s)
 }
 
 func formatUnixTime(sec int64) string {
@@ -379,4 +345,112 @@ func writeDCRViewResult(w io.Writer, heading string, view dcrClientView) error {
 		return fmt.Errorf("write output: %w", err)
 	}
 	return nil
+}
+
+// limitOrder is the canonical display order of GET /api/v0/meta limits
+// (discovery.MetaLimits). Unknown limits are appended in sorted order.
+var limitOrder = []string{
+	"pre_signature_body_max_bytes",
+	"max_body_bytes",
+	"chunk_max_bytes",
+	"content_max_bytes",
+	"events_long_poll_max_sec",
+	"storage_max_bytes",
+}
+
+// profileOrder is the canonical display order of GET /api/v0/meta profiles
+// (discovery.MetaProfiles). Unknown profiles are appended in sorted order.
+var profileOrder = []string{"mcp", "console", "api", "board"}
+
+// writeMetaDocument renders GET /api/v0/meta for humans. Every dynamic value
+// passes through escapeControl.
+func writeMetaDocument(w io.Writer, doc *metaDocument) error {
+	var b strings.Builder
+	b.WriteString("SuzumeMCP server meta\n")
+	fmt.Fprintf(&b, "  server.name: %s\n", escapeControl(dashIfEmpty(doc.Server.Name)))
+	fmt.Fprintf(&b, "  server.version: %s\n", escapeControl(dashIfEmpty(doc.Server.Version)))
+	fmt.Fprintf(&b, "  server.commit: %s\n", escapeControl(dashIfEmpty(doc.Server.Commit)))
+	fmt.Fprintf(&b, "  server.build_time: %s\n", escapeControl(dashIfEmpty(doc.Server.BuildTime)))
+	fmt.Fprintf(&b, "  api_version: %s\n", escapeControl(dashIfEmpty(doc.APIVersion)))
+	fmt.Fprintf(&b, "  time: %s\n", escapeControl(dashIfEmpty(doc.Time)))
+
+	b.WriteString("\nProfiles:\n")
+	if len(doc.Profiles) == 0 {
+		b.WriteString("  (none)\n")
+	}
+	for _, name := range metaKeys(doc.Profiles, profileOrder) {
+		p := doc.Profiles[name]
+		fmt.Fprintf(&b, "  %s: version=%s status=%s mandatory=%t endpoint=%s\n",
+			escapeControl(name),
+			escapeControl(dashIfEmpty(p.Version)),
+			escapeControl(dashIfEmpty(p.Status)),
+			p.Mandatory,
+			escapeControl(dashIfEmpty(p.Endpoint)))
+	}
+
+	fmt.Fprintf(&b, "\nFeatures (%d):\n", len(doc.Features))
+	if len(doc.Features) == 0 {
+		b.WriteString("  (none)\n")
+	}
+	for _, name := range metaKeys(doc.Features, nil) {
+		fmt.Fprintf(&b, "  %s: %s\n", escapeControl(name), escapeControl(formatMetaValue(doc.Features[name])))
+	}
+
+	fmt.Fprintf(&b, "\nLimits (%d):\n", len(doc.Limits))
+	if len(doc.Limits) == 0 {
+		b.WriteString("  (none)\n")
+	}
+	for _, name := range metaKeys(doc.Limits, limitOrder) {
+		fmt.Fprintf(&b, "  %s: %s\n", escapeControl(name), escapeControl(formatMetaValue(doc.Limits[name])))
+	}
+
+	if _, err := io.WriteString(w, b.String()); err != nil {
+		return fmt.Errorf("write output: %w", err)
+	}
+	return nil
+}
+
+// metaKeys returns the keys of m: the canonical order first (only keys that
+// exist in m), then any remaining keys sorted alphabetically.
+func metaKeys[V any](m map[string]V, canonical []string) []string {
+	seen := make(map[string]bool, len(m))
+	out := make([]string, 0, len(m))
+	for _, k := range canonical {
+		if _, ok := m[k]; ok && !seen[k] {
+			out = append(out, k)
+			seen[k] = true
+		}
+	}
+	var extras []string
+	for k := range m {
+		if !seen[k] {
+			extras = append(extras, k)
+		}
+	}
+	sort.Strings(extras)
+	return append(out, extras...)
+}
+
+// formatMetaValue renders one features / limits value (bool, string, number,
+// array or object) as text. Passing the result through escapeControl makes it
+// safe for the terminal.
+func formatMetaValue(v any) string {
+	switch x := v.(type) {
+	case nil:
+		return "null"
+	case bool:
+		return strconv.FormatBool(x)
+	case json.Number:
+		return x.String()
+	case float64:
+		return strconv.FormatFloat(x, 'g', -1, 64)
+	case string:
+		return x
+	default:
+		data, err := json.Marshal(x)
+		if err != nil {
+			return "?"
+		}
+		return string(data)
+	}
 }
