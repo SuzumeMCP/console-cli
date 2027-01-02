@@ -1,0 +1,116 @@
+name: release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: build (${{ matrix.goos }}/${{ matrix.goarch }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - goos: linux
+            goarch: amd64
+            archive: tar.gz
+          - goos: linux
+            goarch: arm64
+            archive: tar.gz
+          - goos: darwin
+            goarch: arm64
+            archive: tar.gz
+          - goos: windows
+            goarch: amd64
+            archive: zip
+    env:
+      CGO_ENABLED: '0'
+      GOOS: ${{ matrix.goos }}
+      GOARCH: ${{ matrix.goarch }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27'
+      - name: Build suzumectl
+        run: |
+          set -euo pipefail
+          mkdir -p dist/package
+          bin=suzumectl
+          if [ "${{ matrix.goos }}" = "windows" ]; then
+            bin=suzumectl.exe
+          fi
+          go build -trimpath \
+            -ldflags "-s -w -X main.version=${GITHUB_REF_NAME} -X main.commit=${GITHUB_SHA}" \
+            -o "dist/package/${bin}" ./cmd/suzumectl
+          cp README.md README.ja.md LICENSE NOTICE dist/package/
+      - name: Verify embedded version (linux/amd64)
+        if: matrix.goos == 'linux' && matrix.goarch == 'amd64'
+        run: |
+          set -euo pipefail
+          out="$(./dist/package/suzumectl version)"
+          echo "$out"
+          echo "$out" | grep -q "suzumectl ${GITHUB_REF_NAME} "
+          echo "$out" | grep -q "commit ${GITHUB_SHA}"
+      - name: Package
+        run: |
+          set -euo pipefail
+          name="suzumectl_${GITHUB_REF_NAME}_${{ matrix.goos }}_${{ matrix.goarch }}"
+          cd dist/package
+          if [ "${{ matrix.archive }}" = "zip" ]; then
+            zip -r "../${name}.zip" .
+          else
+            tar -czf "../${name}.tar.gz" .
+          fi
+          cd ..
+          rm -rf package
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: suzumectl-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+          if-no-files-found: error
+
+  release:
+    name: release
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Generate SHA256SUMS
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum *.tar.gz *.zip > SHA256SUMS
+          cat SHA256SUMS
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          prerelease=()
+          case "$TAG" in
+            *-*) prerelease=(--prerelease) ;;
+          esac
+          gh release create "$TAG" dist/*.tar.gz dist/*.zip dist/SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" \
+            --verify-tag \
+            --title "console-cli $TAG" \
+            --notes "suzumectl $TAG — cross-platform builds, archives and SHA256SUMS." \
+            "${prerelease[@]}"
